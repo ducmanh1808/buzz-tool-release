@@ -24,15 +24,12 @@ try {
         $old = (Get-Content "$dir\manifest.json" -Raw | ConvertFrom-Json).version
     }
 
-    if ($old -eq $new) {
-        Write-Host "Da tai san ban moi nhat ($new)."
-    } else {
-        New-Item -ItemType Directory $dir -Force | Out-Null
-        Remove-Item "$dir\*" -Recurse -Force
-        Copy-Item "$out\*" $dir -Recurse
-        Write-Host "Da tai ban $new."
-        if ($old) { Write-Host "CAP NHAT: mo chrome://extensions va bam Reload tren Buzz Tool." }
-    }
+    # Always rewrite the files, so a copy with the same version but missing files gets repaired.
+    New-Item -ItemType Directory $dir -Force | Out-Null
+    Remove-Item "$dir\*" -Recurse -Force
+    Copy-Item "$out\*" $dir -Recurse
+    Write-Host "Da tai ban $new."
+    if ($old) { Write-Host "DA CAI TRUOC DO: mo chrome://extensions va bam Reload tren Buzz Tool." }
 
     Write-Host ""
     Write-Host "Thu muc extension: $dir"
@@ -52,7 +49,7 @@ try {
     if (Test-Path $guide) {
         Write-Host ""
         Write-Host "Huong dan co hinh: $guide"
-        if ((Read-Host 'Mo huong dan co hinh? (Y/n)') -notmatch '^\s*n') { Start-Process $guide }
+        Start-Process $guide
     }
 }
 finally {
