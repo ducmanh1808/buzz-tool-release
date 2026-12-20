@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Remote installer for Buzz Tool MCP (Codex & Antigravity). Requires Node.js >= 18.
+// Remote installer for Buzz Tool MCP (Claude Desktop, Codex & Antigravity). Requires Node.js >= 18.
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -71,7 +71,7 @@ function upsertCodexToml(existingContent, { command, serverPath, pairingCode }) 
   return (kept.length > 0 ? [...kept, '', ...block] : block).join('\n') + '\n';
 }
 
-function extractAntigravityPairingCode(content) {
+function extractJsonPairingCode(content) {
   if (!content || !content.trim()) return null;
   try {
     const parsed = JSON.parse(content);
@@ -82,7 +82,15 @@ function extractAntigravityPairingCode(content) {
   }
 }
 
-function upsertAntigravityJson(existingContent, { command, serverPath, pairingCode }) {
+function extractAntigravityPairingCode(content) {
+  return extractJsonPairingCode(content);
+}
+
+function extractClaudePairingCode(content) {
+  return extractJsonPairingCode(content);
+}
+
+function upsertJsonMcpConfig(existingContent, { command, serverPath, pairingCode, client }) {
   let parsed = {};
   if (existingContent && existingContent.trim()) {
     try {
@@ -103,10 +111,84 @@ function upsertAntigravityJson(existingContent, { command, serverPath, pairingCo
     args: [serverPath],
     env: {
       BUZZ_PAIRING_CODE: pairingCode,
-      BUZZ_CLIENT: 'antigravity',
+      BUZZ_CLIENT: client,
     },
   };
   return JSON.stringify({ ...parsed, mcpServers }, null, 2) + '\n';
+}
+
+function upsertAntigravityJson(existingContent, opts) {
+  return upsertJsonMcpConfig(existingContent, { ...opts, client: 'antigravity' });
+}
+
+function upsertClaudeJson(existingContent, opts) {
+  return upsertJsonMcpConfig(existingContent, { ...opts, client: 'claude' });
+}
+
+function resolveClaudeConfigPath(home, platform = process.platform, env = process.env) {
+  if (env && env.BUZZ_INSTALL_HOME) {
+    return path.join(home, 'Claude', 'claude_desktop_config.json');
+  }
+  if (platform === 'darwin') {
+    return path.join(home, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json');
+  }
+  if (platform === 'win32') {
+    const appData = (env && env.APPDATA) || path.join(home, 'AppData', 'Roaming');
+    return path.join(appData, 'Claude', 'claude_desktop_config.json');
+  }
+  return path.join(home, '.config', 'Claude', 'claude_desktop_config.json');
+}
+
+function readPairingCodeFile(filePath) {
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8').split('\n')[0].trim().toUpperCase();
+    return PAIRING_CODE_RE.test(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function collectConfiguredCodes(home, platform = process.platform, env = process.env) {
+  const read = (...parts) => {
+    try {
+      return fs.readFileSync(path.join(...parts), 'utf8');
+    } catch {
+      return '';
+    }
+  };
+  return [
+    extractClaudePairingCode(read(resolveClaudeConfigPath(home, platform, env))),
+    extractCodexPairingCode(read(home, '.codex', 'config.toml')),
+    extractAntigravityPairingCode(read(home, '.gemini', 'config', 'mcp_config.json')),
+    extractAntigravityPairingCode(read(home, '.gemini', 'antigravity', 'mcp_config.json')),
+  ].filter(Boolean);
+}
+
+function writePairingCodeFile(filePath, code, replaced = []) {
+  let previous = [];
+  try {
+    previous = fs.readFileSync(filePath, 'utf8').split('\n');
+  } catch { /* first install */ }
+  const content = [code, ...new Set([...previous, ...replaced]
+    .map((old) => old.trim().toUpperCase())
+    .filter((old) => old !== code && PAIRING_CODE_RE.test(old)))].slice(0, 200).join('\n');
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+  try {
+    fs.writeFileSync(tmpPath, `${content}\n`, { mode: 0o600, encoding: 'utf8' });
+    try {
+      fs.renameSync(tmpPath, filePath);
+    } catch (renameErr) {
+      if (renameErr && (renameErr.code === 'EPERM' || renameErr.code === 'EBUSY')) {
+        fs.copyFileSync(tmpPath, filePath);
+      } else {
+        throw renameErr;
+      }
+    }
+    try { fs.chmodSync(filePath, 0o600); } catch { /* noop on Windows */ }
+  } finally {
+    try { fs.rmSync(tmpPath, { force: true }); } catch { /* ignore */ }
+  }
 }
 
 function parseFlag(argv, name) {
@@ -132,8 +214,9 @@ function isValidCode(code) {
 
 function normalizeClient(raw) {
   const value = String(raw || '').trim().toLowerCase();
-  if (value === '1' || value === 'codex') return 'codex';
-  if (value === '2' || value === 'antigravity') return 'antigravity';
+  if (value === '1' || value === 'claude') return 'claude';
+  if (value === '2' || value === 'codex') return 'codex';
+  if (value === '3' || value === 'antigravity') return 'antigravity';
   return null;
 }
 
@@ -144,24 +227,24 @@ async function resolveClient(argv) {
   if (raw !== null) {
     const client = normalizeClient(raw);
     if (!client) {
-      console.error(`Ứng dụng không hợp lệ: "${raw}". Chỉ hỗ trợ codex hoặc antigravity.`);
+      console.error(`Ứng dụng không hợp lệ: "${raw}". Chỉ hỗ trợ claude, codex hoặc antigravity.`);
       process.exit(1);
     }
     return client;
   }
 
   if (!process.stdin.isTTY) {
-    console.error('Thiếu tham số ứng dụng. Chạy lại với --client codex hoặc --client antigravity.');
+    console.error('Thiếu tham số ứng dụng. Chạy lại với --client claude, --client codex hoặc --client antigravity.');
     process.exit(1);
   }
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   try {
     while (true) {
-      const answer = await rl.question('Chọn ứng dụng (1 = Codex, 2 = Antigravity): ');
+      const answer = await rl.question('Chọn ứng dụng (1 = Claude Desktop, 2 = Codex, 3 = Antigravity): ');
       const client = normalizeClient(answer);
       if (client) return client;
-      console.log('Lựa chọn không hợp lệ. Nhập 1 (Codex) hoặc 2 (Antigravity).');
+      console.log('Lựa chọn không hợp lệ. Nhập 1 (Claude Desktop), 2 (Codex) hoặc 3 (Antigravity).');
     }
   } finally {
     rl.close();
@@ -223,35 +306,79 @@ function withCacheBust(url) {
   return `${url}${sep}t=${Date.now()}`;
 }
 
+function findClaudeExtensionServer(claudeDir) {
+  const root = path.join(claudeDir, 'Claude Extensions');
+  if (!fs.existsSync(root)) return null;
+  for (const entry of fs.readdirSync(root)) {
+    const server = path.join(root, entry, 'server', 'index.js');
+    try {
+      const manifest = JSON.parse(fs.readFileSync(path.join(root, entry, 'manifest.json'), 'utf8'));
+      if (manifest.name === 'buzz-tool' && fs.existsSync(server)) return server;
+    } catch { /* not a readable extension */ }
+  }
+  return null;
+}
+
+function isExtensionDisabled(claudeDir, extensionServer) {
+  const id = path.basename(path.dirname(path.dirname(extensionServer)));
+  try {
+    const file = path.join(claudeDir, 'Claude Extensions Settings', id + '.json');
+    return JSON.parse(fs.readFileSync(file, 'utf8')).isEnabled === false;
+  } catch {
+    return false;
+  }
+}
+
+function removeJsonBuzzEntry(content) {
+  const parsed = JSON.parse(content);
+  delete parsed.mcpServers['buzz-tool'];
+  return JSON.stringify(parsed, null, 2) + '\n';
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const client = await resolveClient(argv);
-  const clientLabel = client === 'codex' ? 'Codex' : 'Antigravity';
+  const clientLabel = client === 'claude' ? 'Claude Desktop' : (client === 'codex' ? 'Codex' : 'Antigravity');
 
   const home = process.env.BUZZ_INSTALL_HOME || os.homedir();
-  const targetDir = path.join(home, '.buzz-tool', 'mcp');
-  const targetServer = path.join(targetDir, 'buzz-tool-mcp.mjs');
+  const pairingCodeFile = path.join(home, '.buzz-tool', 'pairing-code');
 
-  const configPath = client === 'codex'
-    ? path.join(home, '.codex', 'config.toml')
-    : path.join(home, '.gemini', 'config', 'mcp_config.json');
+  const configPath = client === 'claude'
+    ? resolveClaudeConfigPath(home, process.platform, process.env)
+    : client === 'codex'
+      ? path.join(home, '.codex', 'config.toml')
+      : path.join(home, '.gemini', 'config', 'mcp_config.json');
   const legacyConfigPath = client === 'antigravity'
     ? path.join(home, '.gemini', 'antigravity', 'mcp_config.json')
     : null;
 
+  // An installed .mcpb is updated in place, so Claude Desktop never ends up with two copies.
+  const extensionServer = client === 'claude' ? findClaudeExtensionServer(path.dirname(configPath)) : null;
+  const targetServer = extensionServer || path.join(home, '.buzz-tool', 'mcp', 'buzz-tool-mcp.mjs');
+  const targetDir = path.dirname(targetServer);
+
   const existingContent = readIfExists(configPath);
   const legacyContent = legacyConfigPath ? readIfExists(legacyConfigPath) : '';
-  const existingCode = client === 'codex'
-    ? extractCodexPairingCode(existingContent)
-    : (extractAntigravityPairingCode(existingContent) || extractAntigravityPairingCode(legacyContent));
+  const sharedCode = readPairingCodeFile(pairingCodeFile);
+  const existingCode = sharedCode || (
+    client === 'claude'
+      ? extractClaudePairingCode(existingContent)
+      : client === 'codex'
+        ? extractCodexPairingCode(existingContent)
+        : (extractAntigravityPairingCode(existingContent) || extractAntigravityPairingCode(legacyContent))
+  );
 
   const pairingCode = await resolvePairingCode(argv, existingCode, clientLabel);
   const command = process.execPath;
 
   // Validate/prepare updated config before downloading or modifying files.
-  const updatedConfig = client === 'codex'
-    ? upsertCodexToml(existingContent, { command, serverPath: targetServer, pairingCode })
-    : upsertAntigravityJson(existingContent, { command, serverPath: targetServer, pairingCode });
+  const updatedConfig = extensionServer
+    ? (hasLegacyBuzzEntry(existingContent) ? removeJsonBuzzEntry(existingContent) : null)
+    : client === 'claude'
+    ? upsertClaudeJson(existingContent, { command, serverPath: targetServer, pairingCode })
+    : client === 'codex'
+      ? upsertCodexToml(existingContent, { command, serverPath: targetServer, pairingCode })
+      : upsertAntigravityJson(existingContent, { command, serverPath: targetServer, pairingCode });
 
   const updateLegacy = Boolean(legacyConfigPath && fs.existsSync(legacyConfigPath) && hasLegacyBuzzEntry(legacyContent));
   const updatedLegacy = updateLegacy
@@ -309,10 +436,15 @@ async function main() {
     try { fs.rmSync(tmpPath, { force: true }); } catch { /* ignore cleanup error */ }
   }
 
+  writePairingCodeFile(pairingCodeFile, pairingCode, collectConfiguredCodes(home));
+  if (extensionServer) fs.writeFileSync(`${pairingCodeFile}.supersede-claude`, '');
+
   const updatedPaths = [];
-  fs.mkdirSync(path.dirname(configPath), { recursive: true });
-  fs.writeFileSync(configPath, updatedConfig, 'utf8');
-  updatedPaths.push(configPath);
+  if (updatedConfig !== null) {
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    fs.writeFileSync(configPath, updatedConfig, 'utf8');
+    updatedPaths.push(configPath);
+  }
 
   if (updateLegacy && updatedLegacy !== null) {
     fs.writeFileSync(legacyConfigPath, updatedLegacy, 'utf8');
@@ -322,10 +454,14 @@ async function main() {
   console.log('');
   console.log(`Đã cài Buzz Tool MCP cho ${clientLabel}!`);
   console.log(`- Server: ${targetServer}`);
+  console.log(`- Mã dùng chung: ${pairingCodeFile}`);
   for (const p of updatedPaths) console.log(`- Cấu hình: ${p}`);
   console.log(`- Node: ${command}`);
   console.log('');
   console.log(`Bước tiếp theo: Khởi động lại ${clientLabel} để nhận tool Buzz Tool.`);
+  if (extensionServer && isExtensionDisabled(path.dirname(configPath), extensionServer)) {
+    console.log('Lưu ý: extension Buzz Tool đang bị tắt. Bật lại trong Claude Desktop → Settings → Extensions.');
+  }
 }
 
 main().catch((err) => {

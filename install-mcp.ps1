@@ -1,4 +1,4 @@
-# Buzz Tool MCP installer for Codex & Antigravity (Windows).
+# Buzz Tool MCP installer for Claude Desktop, Codex & Antigravity (Windows).
 # Usage:
 #   $env:BUZZ_CLIENT='codex'; $env:BUZZ_PAIRING_CODE='BUZZ-XXXX-XXXX'; irm <url> | iex
 # Keep this file ASCII only: Windows PowerShell 5.1 misreads UTF-8 without BOM.
