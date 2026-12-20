@@ -66,6 +66,7 @@ function upsertCodexToml(existingContent, { command, serverPath, pairingCode }) 
     '',
     '[mcp_servers.buzz-tool.env]',
     `BUZZ_PAIRING_CODE = ${JSON.stringify(pairingCode)}`,
+    'BUZZ_CLIENT = "codex"',
   ];
   return (kept.length > 0 ? [...kept, '', ...block] : block).join('\n') + '\n';
 }
@@ -102,6 +103,7 @@ function upsertAntigravityJson(existingContent, { command, serverPath, pairingCo
     args: [serverPath],
     env: {
       BUZZ_PAIRING_CODE: pairingCode,
+      BUZZ_CLIENT: 'antigravity',
     },
   };
   return JSON.stringify({ ...parsed, mcpServers }, null, 2) + '\n';
@@ -190,7 +192,7 @@ async function resolvePairingCode(argv, existingCode, clientLabel) {
   try {
     console.log('');
     console.log(`=== Cài đặt Buzz Tool MCP cho ${clientLabel} ===`);
-    console.log('Lấy Mã ghép nối trong extension Chrome Buzz Tool → trang Kết nối Claude Desktop.');
+    console.log('Lấy Mã ghép nối trong extension Chrome Buzz Tool → trang Kết nối MCP.');
     while (true) {
       const promptText = existingCode
         ? `Nhập Mã ghép nối (Enter để giữ mã cũ ${existingCode}): `
