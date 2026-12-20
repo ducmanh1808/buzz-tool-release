@@ -1,0 +1,10 @@
+{
+  "version": "2.2.2",
+  "released_at": "2026-12-20T12:48:41.822Z",
+  "zip_url": "https://raw.githubusercontent.com/ducmanh1808/buzz-tool-release/main/buzz-tool.zip",
+  "zip_sha256": "1090741419d96cd8226908ad6d95870008a13a85baa0cba15010c56c7cf2e07f",
+  "mcp_version": "0.1.0",
+  "mcp_url": "https://raw.githubusercontent.com/ducmanh1808/buzz-tool-release/main/buzz-tool-mcp.mjs",
+  "mcp_sha256": "f85275fcd27c266ce0e181ef910e2efbf3b444c84fe7cf800aa981d6f61075d5",
+  "install_command": "irm https://raw.githubusercontent.com/ducmanh1808/buzz-tool-release/main/install.ps1 | iex"
+}
