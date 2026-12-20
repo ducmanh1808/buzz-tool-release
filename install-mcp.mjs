@@ -139,6 +139,21 @@ function resolveClaudeConfigPath(home, platform = process.platform, env = proces
   return path.join(home, '.config', 'Claude', 'claude_desktop_config.json');
 }
 
+function resolveClaudeDirs(home, platform = process.platform, env = process.env) {
+  const dirs = [path.dirname(resolveClaudeConfigPath(home, platform, env))];
+  if (platform !== 'win32' && !env?.BUZZ_INSTALL_HOME) return dirs;
+  const localAppData = (!env?.BUZZ_INSTALL_HOME && env?.LOCALAPPDATA) || path.join(home, 'AppData', 'Local');
+  const packages = path.join(localAppData, 'Packages');
+  try {
+    for (const name of fs.readdirSync(packages)) {
+      if (/^(Anthropic)?Claude[^_]*_/i.test(name)) {
+        dirs.push(path.join(packages, name, 'LocalCache', 'Roaming', 'Claude'));
+      }
+    }
+  } catch { /* not a packaged install */ }
+  return dirs;
+}
+
 function readPairingCodeFile(filePath) {
   try {
     const raw = fs.readFileSync(filePath, 'utf8').split('\n')[0].trim().toUpperCase();
@@ -157,7 +172,8 @@ function collectConfiguredCodes(home, platform = process.platform, env = process
     }
   };
   return [
-    extractClaudePairingCode(read(resolveClaudeConfigPath(home, platform, env))),
+    ...resolveClaudeDirs(home, platform, env)
+      .map((dir) => extractClaudePairingCode(read(dir, 'claude_desktop_config.json'))),
     extractCodexPairingCode(read(home, '.codex', 'config.toml')),
     extractAntigravityPairingCode(read(home, '.gemini', 'config', 'mcp_config.json')),
     extractAntigravityPairingCode(read(home, '.gemini', 'antigravity', 'mcp_config.json')),
@@ -343,8 +359,9 @@ async function main() {
   const home = process.env.BUZZ_INSTALL_HOME || os.homedir();
   const pairingCodeFile = path.join(home, '.buzz-tool', 'pairing-code');
 
+  const claudeDirs = client === 'claude' ? resolveClaudeDirs(home, process.platform, process.env) : [];
   const configPath = client === 'claude'
-    ? resolveClaudeConfigPath(home, process.platform, process.env)
+    ? path.join(claudeDirs[0], 'claude_desktop_config.json')
     : client === 'codex'
       ? path.join(home, '.codex', 'config.toml')
       : path.join(home, '.gemini', 'config', 'mcp_config.json');
@@ -353,16 +370,23 @@ async function main() {
     : null;
 
   // An installed .mcpb is updated in place, so Claude Desktop never ends up with two copies.
-  const extensionServer = client === 'claude' ? findClaudeExtensionServer(path.dirname(configPath)) : null;
-  const targetServer = extensionServer || path.join(home, '.buzz-tool', 'mcp', 'buzz-tool-mcp.mjs');
-  const targetDir = path.dirname(targetServer);
+  const extensionServers = claudeDirs.map(findClaudeExtensionServer).filter(Boolean);
+  const targetServers = extensionServers.length > 0
+    ? extensionServers
+    : [path.join(home, '.buzz-tool', 'mcp', 'buzz-tool-mcp.mjs')];
+  const targetServer = targetServers[0];
 
   const existingContent = readIfExists(configPath);
+  // A packaged app without its own config still sees the classic one, so start from that.
+  const claudeContents = claudeDirs.map((dir) => {
+    const file = path.join(dir, 'claude_desktop_config.json');
+    return { file, content: fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : existingContent };
+  });
   const legacyContent = legacyConfigPath ? readIfExists(legacyConfigPath) : '';
   const sharedCode = readPairingCodeFile(pairingCodeFile);
   const existingCode = sharedCode || (
     client === 'claude'
-      ? extractClaudePairingCode(existingContent)
+      ? claudeContents.map(({ content }) => extractClaudePairingCode(content)).find(Boolean)
       : client === 'codex'
         ? extractCodexPairingCode(existingContent)
         : (extractAntigravityPairingCode(existingContent) || extractAntigravityPairingCode(legacyContent))
@@ -372,13 +396,19 @@ async function main() {
   const command = process.execPath;
 
   // Validate/prepare updated config before downloading or modifying files.
-  const updatedConfig = extensionServer
-    ? (hasLegacyBuzzEntry(existingContent) ? removeJsonBuzzEntry(existingContent) : null)
-    : client === 'claude'
-    ? upsertClaudeJson(existingContent, { command, serverPath: targetServer, pairingCode })
-    : client === 'codex'
-      ? upsertCodexToml(existingContent, { command, serverPath: targetServer, pairingCode })
-      : upsertAntigravityJson(existingContent, { command, serverPath: targetServer, pairingCode });
+  const configWrites = client === 'claude'
+    ? claudeContents.map(({ file, content }) => ({
+      file,
+      content: extensionServers.length > 0
+        ? (hasLegacyBuzzEntry(content) ? removeJsonBuzzEntry(content) : null)
+        : upsertClaudeJson(content, { command, serverPath: targetServer, pairingCode }),
+    }))
+    : [{
+      file: configPath,
+      content: client === 'codex'
+        ? upsertCodexToml(existingContent, { command, serverPath: targetServer, pairingCode })
+        : upsertAntigravityJson(existingContent, { command, serverPath: targetServer, pairingCode }),
+    }];
 
   const updateLegacy = Boolean(legacyConfigPath && fs.existsSync(legacyConfigPath) && hasLegacyBuzzEntry(legacyContent));
   const updatedLegacy = updateLegacy
@@ -418,32 +448,35 @@ async function main() {
     throw new Error('Kiểm tra SHA-256 thất bại — file tải về không khớp version.json. Đã hủy cài đặt.');
   }
 
-  fs.mkdirSync(targetDir, { recursive: true });
-  const tmpPath = `${targetServer}.tmp-${process.pid}-${Date.now()}`;
-  try {
-    fs.writeFileSync(tmpPath, buf, { mode: 0o755 });
+  for (const target of targetServers) {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const tmpPath = `${target}.tmp-${process.pid}-${Date.now()}`;
     try {
-      fs.renameSync(tmpPath, targetServer);
-    } catch (renameErr) {
-      if (renameErr && (renameErr.code === 'EPERM' || renameErr.code === 'EBUSY')) {
-        fs.copyFileSync(tmpPath, targetServer);
-        fs.chmodSync(targetServer, 0o755);
-      } else {
-        throw renameErr;
+      fs.writeFileSync(tmpPath, buf, { mode: 0o755 });
+      try {
+        fs.renameSync(tmpPath, target);
+      } catch (renameErr) {
+        if (renameErr && (renameErr.code === 'EPERM' || renameErr.code === 'EBUSY')) {
+          fs.copyFileSync(tmpPath, target);
+          fs.chmodSync(target, 0o755);
+        } else {
+          throw renameErr;
+        }
       }
+    } finally {
+      try { fs.rmSync(tmpPath, { force: true }); } catch { /* ignore cleanup error */ }
     }
-  } finally {
-    try { fs.rmSync(tmpPath, { force: true }); } catch { /* ignore cleanup error */ }
   }
 
   writePairingCodeFile(pairingCodeFile, pairingCode, collectConfiguredCodes(home));
-  if (extensionServer) fs.writeFileSync(`${pairingCodeFile}.supersede-claude`, '');
+  if (extensionServers.length > 0) fs.writeFileSync(`${pairingCodeFile}.supersede-claude`, '');
 
   const updatedPaths = [];
-  if (updatedConfig !== null) {
-    fs.mkdirSync(path.dirname(configPath), { recursive: true });
-    fs.writeFileSync(configPath, updatedConfig, 'utf8');
-    updatedPaths.push(configPath);
+  for (const { file, content } of configWrites) {
+    if (content === null) continue;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, content, 'utf8');
+    updatedPaths.push(file);
   }
 
   if (updateLegacy && updatedLegacy !== null) {
@@ -453,13 +486,13 @@ async function main() {
 
   console.log('');
   console.log(`Đã cài Buzz Tool MCP cho ${clientLabel}!`);
-  console.log(`- Server: ${targetServer}`);
+  for (const target of targetServers) console.log(`- Server: ${target}`);
   console.log(`- Mã dùng chung: ${pairingCodeFile}`);
   for (const p of updatedPaths) console.log(`- Cấu hình: ${p}`);
   console.log(`- Node: ${command}`);
   console.log('');
   console.log(`Bước tiếp theo: Khởi động lại ${clientLabel} để nhận tool Buzz Tool.`);
-  if (extensionServer && isExtensionDisabled(path.dirname(configPath), extensionServer)) {
+  if (extensionServers.some((server) => isExtensionDisabled(path.resolve(server, '../../../..'), server))) {
     console.log('Lưu ý: extension Buzz Tool đang bị tắt. Bật lại trong Claude Desktop → Settings → Extensions.');
   }
 }
