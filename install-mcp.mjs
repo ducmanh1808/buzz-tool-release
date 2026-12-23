@@ -27,12 +27,12 @@ function stripMatchingBuzzSections(lines) {
   for (const line of lines) {
     if (TOML_SECTION_RE.test(line)) {
       skipping = CODEX_BUZZ_SECTION_RE.test(line);
-    }
+    };
     if (!skipping) kept.push(line);
-  }
+  };
   while (kept.length > 0 && kept[kept.length - 1].trim() === '') {
     kept.pop();
-  }
+  };
   return kept;
 }
 
@@ -44,14 +44,14 @@ function extractCodexPairingCode(content) {
     if (TOML_SECTION_RE.test(line)) {
       inBuzzSection = CODEX_BUZZ_SECTION_RE.test(line);
       continue;
-    }
+    };
     if (!inBuzzSection) continue;
     const match = /\bBUZZ_PAIRING_CODE\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(line);
     if (match) {
       const value = (match[1] ?? match[2] ?? '').trim().toUpperCase();
       if (value) return value;
     }
-  }
+  };
   return null;
 }
 
@@ -97,14 +97,14 @@ function upsertJsonMcpConfig(existingContent, { command, serverPath, pairingCode
       parsed = JSON.parse(existingContent);
     } catch (err) {
       throw new Error(`File cấu hình JSON bị lỗi, không ghi đè để tránh mất dữ liệu: ${err.message}`);
-    }
+    };
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new Error('File cấu hình JSON phải là một object ở cấp ngoài cùng.');
     }
-  }
+  };
   if (parsed.mcpServers !== undefined && (parsed.mcpServers === null || typeof parsed.mcpServers !== 'object' || Array.isArray(parsed.mcpServers))) {
     throw new Error('Trường "mcpServers" trong file cấu hình JSON không hợp lệ.');
-  }
+  };
   const mcpServers = { ...(parsed.mcpServers || {}) };
   mcpServers['buzz-tool'] = {
     command,
@@ -128,14 +128,14 @@ function upsertClaudeJson(existingContent, opts) {
 function resolveClaudeConfigPath(home, platform = process.platform, env = process.env) {
   if (env && env.BUZZ_INSTALL_HOME) {
     return path.join(home, 'Claude', 'claude_desktop_config.json');
-  }
+  };
   if (platform === 'darwin') {
     return path.join(home, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json');
-  }
+  };
   if (platform === 'win32') {
     const appData = (env && env.APPDATA) || path.join(home, 'AppData', 'Roaming');
     return path.join(appData, 'Claude', 'claude_desktop_config.json');
-  }
+  };
   return path.join(home, '.config', 'Claude', 'claude_desktop_config.json');
 }
 
@@ -150,7 +150,7 @@ function resolveClaudeDirs(home, platform = process.platform, env = process.env)
         dirs.push(path.join(packages, name, 'LocalCache', 'Roaming', 'Claude'));
       }
     }
-  } catch { /* not a packaged install */ }
+  } catch { /* not a packaged install */ };
   return dirs;
 }
 
@@ -184,7 +184,7 @@ function writePairingCodeFile(filePath, code, replaced = []) {
   let previous = [];
   try {
     previous = fs.readFileSync(filePath, 'utf8').split('\n');
-  } catch { /* first install */ }
+  } catch { /* first install */ };
   const content = [code, ...new Set([...previous, ...replaced]
     .map((old) => old.trim().toUpperCase())
     .filter((old) => old !== code && PAIRING_CODE_RE.test(old)))].slice(0, 200).join('\n');
@@ -200,7 +200,7 @@ function writePairingCodeFile(filePath, code, replaced = []) {
       } else {
         throw renameErr;
       }
-    }
+    };
     try { fs.chmodSync(filePath, 0o600); } catch { /* noop on Windows */ }
   } finally {
     try { fs.rmSync(tmpPath, { force: true }); } catch { /* ignore */ }
